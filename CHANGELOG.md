@@ -3,6 +3,13 @@
 All notable changes to VisDir are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-02
+
+- The window title shows **VisDir 1.3** on the drive picker and while scanning or browsing.
+- Large folders open subsequent contents pages using saved positions. Filtering keeps every match in size order and stores just one position per page.
+- Deeply nested scan results load with a running count of pending children, eliminating repeated walks of the directory stack during snapshot validation.
+- The x64 MSI now declares its architecture to Windows Installer.
+
 ## [1.2.8] - 2026-10-29
 
 ### Accuracy and architecture

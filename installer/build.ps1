@@ -34,6 +34,7 @@ if ([string]::IsNullOrWhiteSpace($wixCommand)) {
 $outputDir = Join-Path $repoRoot 'artifacts\installer'
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 & $wixCommand build (Join-Path $PSScriptRoot 'VisDir.wxs') `
+    -arch $Runtime.Substring(4) `
     -d "ProductVersion=$Version" `
     -d "RepoRoot=$repoRoot" `
     -d "PublishTriple=$Runtime" `

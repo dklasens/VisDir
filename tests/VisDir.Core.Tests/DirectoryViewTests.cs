@@ -22,15 +22,44 @@ public class DirectoryViewTests
     {
         FsNode root = MakeDirectory(1250, 4096);
         var found = new HashSet<FsNode>(ReferenceEqualityComparer.Instance);
-        int pages = DirectoryViewModel.Build(root, "item", false, 0).PageCount;
+        var listing = new DirectoryViewModel(root, " ITEM ", false, default);
+        int pages = listing.GetPage(0, default).PageCount;
         for (int i = 0; i < pages; i++)
         {
-            DirectoryPage page = DirectoryViewModel.Build(root, "item", false, i);
+            DirectoryPage page = listing.GetPage(i, default);
             Assert.InRange(page.Nodes.Count, 1, DirectoryPage.PageSize);
             Assert.Equal(1250, page.MatchCount);
             foreach (FsNode node in page.Nodes) Assert.True(found.Add(node));
         }
         Assert.Equal(1250, found.Count);
+    }
+
+    [Fact]
+    public void SparseFilter_ClampsToLastPageAndCanJumpBack()
+    {
+        FsNode root = MakeDirectory(5000, 4096);
+        var listing = new DirectoryViewModel(root, "7", false, default);
+        FsNode[] expected = root.Children!.Where(n => n.Name.Contains('7')).ToArray();
+        DirectoryPage last = listing.GetPage(int.MaxValue, default);
+        Assert.Equal(expected.Skip(last.PageIndex * DirectoryPage.PageSize), last.Nodes);
+        Assert.Equal(expected.Take(DirectoryPage.PageSize), listing.GetPage(-1, default).Nodes);
+        Assert.Equal(expected.Length, last.MatchCount);
+        Assert.Empty(DirectoryViewModel.Build(root, "absent", false, 3).Nodes);
+    }
+
+    [Fact]
+    public void SmallerGroup_CanOccupyItsOwnPage()
+    {
+        FsNode root = MakeDirectory(DirectoryPage.PageSize, 4096);
+        root.AddChild(new FsNode { Name = "tiny", AllocatedSize = 1 });
+        TreeOps.Finalize(root);
+        var listing = new DirectoryViewModel(root, "", false, default);
+        DirectoryPage first = listing.GetPage(0, default), last = listing.GetPage(1, default);
+        Assert.Equal(DirectoryPage.PageSize, first.Nodes.Count);
+        Assert.False(first.IncludesSmallerGroup);
+        Assert.True(last.IncludesSmallerGroup);
+        Assert.Empty(last.Nodes);
+        Assert.Equal(1UL, last.SmallerBytes);
     }
 
     [Fact]

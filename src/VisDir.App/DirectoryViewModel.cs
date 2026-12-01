@@ -12,44 +12,80 @@ public sealed record DirectoryPage(
     public const int PageSize = 200;
 }
 
-public static class DirectoryViewModel
+/// <summary>Page offsets for one folder and filter in an immutable scan snapshot.</summary>
+public sealed class DirectoryViewModel
 {
+    private readonly FsNode _root;
+    private readonly string _query;
+    private readonly bool _showAll;
+    private readonly bool _groupSmaller;
+    private readonly IReadOnlyList<FsNode> _children;
+    private readonly Dictionary<FsNode, int> _ranks = new(ReferenceEqualityComparer.Instance);
+    private readonly List<int>? _pageStarts;
+    private readonly int _matchingChildren;
+    private readonly int _smallerCount;
+    private readonly ulong _smallerBytes;
+
     public static DirectoryPage Build(FsNode root, string query, bool showAll, int pageIndex,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        new DirectoryViewModel(root, query, showAll, cancellationToken).GetPage(pageIndex, cancellationToken);
+
+    internal DirectoryViewModel(FsNode root, string query, bool showAll, CancellationToken cancellationToken)
     {
-        IReadOnlyList<FsNode> children = root.Children ?? [];
-        query = query.Trim();
-        pageIndex = Math.Max(0, pageIndex);
-        long start = (long)pageIndex * DirectoryPage.PageSize;
-        var page = new List<FsNode>(DirectoryPage.PageSize);
-        var ranks = new Dictionary<FsNode, int>(ReferenceEqualityComparer.Instance);
-        int matches = 0, smallerCount = 0;
-        ulong smallerBytes = 0;
-        bool expand = showAll || query.Length > 0 || root.TotalAllocated == 0;
-        for (int i = 0; i < children.Count; i++)
+        cancellationToken.ThrowIfCancellationRequested();
+        _root = root;
+        _children = root.Children ?? [];
+        _query = query.Trim();
+        _showAll = showAll;
+        _groupSmaller = !showAll && _query.Length == 0 && root.TotalAllocated > 0;
+        // An unfiltered, expanded page starts at its array offset. Other views need
+        // only one child index per page, even if a filter matches millions of names.
+        if (_groupSmaller || _query.Length > 0) _pageStarts = [];
+        for (int i = 0; i < _children.Count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            FsNode child = children[i];
-            bool visible = SunburstLayout.IsVisibleChild(root, child, i, ranks.Count);
-            if (visible) ranks[child] = ranks.Count;
+            FsNode child = _children[i];
+            bool visible = SunburstLayout.IsVisibleChild(root, child, i, _ranks.Count);
+            if (visible) _ranks.Add(child, _ranks.Count);
             else
             {
-                smallerCount++;
-                smallerBytes = ulong.MaxValue - smallerBytes < child.TotalAllocated
-                    ? ulong.MaxValue : smallerBytes + child.TotalAllocated;
+                _smallerCount++;
+                _smallerBytes = TreeOps.SaturatingAdd(_smallerBytes, child.TotalAllocated);
             }
-            if ((!expand && !visible) || !child.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
-            if (matches >= start && page.Count < DirectoryPage.PageSize) page.Add(child);
-            matches++;
+            if ((_groupSmaller && !visible) || !NameMatches(child)) continue;
+            if (_pageStarts is not null && _matchingChildren % DirectoryPage.PageSize == 0) _pageStarts.Add(i);
+            _matchingChildren++;
         }
-        bool group = !expand && smallerCount > 0;
-        bool includesGroup = group && matches >= start && page.Count < DirectoryPage.PageSize;
-        if (group) matches++;
+    }
+
+    private bool NameMatches(FsNode child) =>
+        _query.Length == 0 || child.Name.Contains(_query, StringComparison.OrdinalIgnoreCase);
+
+    internal bool IsFor(FsNode root, string query, bool showAll) =>
+        ReferenceEquals(root, _root) && _showAll == showAll && string.Equals(query, _query, StringComparison.OrdinalIgnoreCase);
+
+    internal DirectoryPage GetPage(int pageIndex, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool group = _groupSmaller && _smallerCount > 0;
+        int matches = _matchingChildren + (group ? 1 : 0);
         int pages = Math.Max(1, (int)(((long)matches + DirectoryPage.PageSize - 1) / DirectoryPage.PageSize));
-        if (pageIndex >= pages)
-            return Build(root, query, showAll, pages - 1, cancellationToken);
-        return new DirectoryPage(page, ranks, pageIndex, pages, matches, children.Count,
-            smallerCount, smallerBytes, includesGroup);
+        pageIndex = Math.Clamp(pageIndex, 0, pages - 1);
+        int start = pageIndex * DirectoryPage.PageSize;
+        int count = Math.Min(DirectoryPage.PageSize, _matchingChildren - start);
+        var nodes = new List<FsNode>(count);
+        if (count > 0)
+        {
+            int i = _pageStarts?[pageIndex] ?? start;
+            while (nodes.Count < count)
+            {
+                if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                FsNode child = _children[i++];
+                if ((!_groupSmaller || _ranks.ContainsKey(child)) && NameMatches(child)) nodes.Add(child);
+            }
+        }
+        return new DirectoryPage(nodes, _ranks, pageIndex, pages, matches, _children.Count,
+            _smallerCount, _smallerBytes, group && pageIndex == pages - 1);
     }
 }
 

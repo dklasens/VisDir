@@ -115,6 +115,7 @@ public partial class MainWindow : Window
     /// containers (Recycling) survive filter keystrokes instead of regenerating from scratch.</summary>
     private readonly ObservableCollection<FileItemView> _fileItems = new();
     private readonly DirectoryViewSession _viewSession = new();
+    private DirectoryViewModel? _directoryListing;
     private int _listSequence;
     private Task _listBuildTask = Task.CompletedTask;
     private CancellationTokenSource? _listCancellation;
@@ -129,6 +130,8 @@ public partial class MainWindow : Window
     {
         _scanner = scanner;
         InitializeComponent();
+        Version version = UpdateService.GetCurrentVersion();
+        Title = $"VisDir {version.ToString(version.Build == 0 ? 2 : 3)}";
         ChildrenList.ItemsSource = _fileItems;
         ApplySystemContrast();
         SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
@@ -377,6 +380,7 @@ public partial class MainWindow : Window
         _listCancellation?.Dispose();
         _listCancellation = null;
         _listBuildTask = Task.CompletedTask;
+        _directoryListing = null;
         Interlocked.Increment(ref _layoutSequence);
         Interlocked.Increment(ref _listSequence);
         _filterDebounce.Stop();
@@ -736,8 +740,15 @@ public partial class MainWindow : Window
         CancellationToken token = _listCancellation.Token;
         try
         {
-            DirectoryPage page = await Task.Run(() => DirectoryViewModel.Build(root, query, showAll, requestedPage, token), token);
+            if (_directoryListing?.IsFor(root, query, showAll) != true) _directoryListing = null;
+            DirectoryViewModel? cached = _directoryListing;
+            var (listing, page) = await Task.Run(() =>
+            {
+                var model = cached ?? new DirectoryViewModel(root, query, showAll, token);
+                return (model, model.GetPage(requestedPage, token));
+            }, token);
             if (sequence != _listSequence || !ReferenceEquals(root, _viewRoot) || _closed) return;
+            _directoryListing = listing;
             _pageIndex = page.PageIndex;
             int branchCount = Math.Max(1, page.BranchRanks.Count);
             Brush[] brushes = Enumerable.Range(0, branchCount).Select(i => Palette.BrushForBranch(i, branchCount)).ToArray();
@@ -769,7 +780,7 @@ public partial class MainWindow : Window
             _fileItemByNode = byNode;
             if (selection is not null && byNode.TryGetValue(selection, out FileItemView? selected)) ChildrenList.SelectedItem = selected;
             int first = page.MatchCount == 0 ? 0 : page.PageIndex * DirectoryPage.PageSize + 1;
-            int last = Math.Min(page.MatchCount, (page.PageIndex + 1) * DirectoryPage.PageSize);
+            int last = page.PageIndex * DirectoryPage.PageSize + wanted.Count;
             ListResultCount.Text = $"{first:N0}–{last:N0} of {page.MatchCount:N0} {(query.Length > 0 ? "matches" : "items")}";
             if (!showAll && query.Length == 0 && root.TotalAllocated > 0 && page.SmallerCount > 0)
                 ListResultCount.Text += $" · {page.TotalCount:N0} total";
@@ -857,6 +868,8 @@ public partial class MainWindow : Window
         SearchPlaceholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         ClearSearchButton.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Collapsed : Visibility.Visible;
         if (!IsInitialized || _suppressFilterRebuild) return;
+        _listCancellation?.Cancel();
+        _listSequence++;
         _pageIndex = 0;
         _filterDebounce.Stop();
         _filterDebounce.Start();

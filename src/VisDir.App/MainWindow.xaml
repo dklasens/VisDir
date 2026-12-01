@@ -1,5 +1,5 @@
 <Window x:Class="VisDir.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:sb="clr-namespace:VisDir.App.Sunburst" xmlns:local="clr-namespace:VisDir.App"
-        Title="VisDir" Width="1180" Height="780" MinWidth="560" MinHeight="460" WindowStartupLocation="CenterScreen" ShowInTaskbar="True"
+        Width="1180" Height="780" MinWidth="560" MinHeight="460" WindowStartupLocation="CenterScreen" ShowInTaskbar="True"
         Background="{DynamicResource WindowBgBrush}" Foreground="{DynamicResource TextBrush}" PreviewKeyDown="OnWindowKeyDown" AllowDrop="True" Drop="OnWindowDrop" DragOver="OnWindowDragOver">
     <Window.Resources>
         <SolidColorBrush x:Key="WindowBgBrush" Color="#222638"/>

@@ -27,6 +27,8 @@ public sealed class WpfViewTests
         var window = new MainWindow(service);
         try
         {
+            var version = typeof(MainWindow).Assembly.GetName().Version!;
+            Assert.Equal($"VisDir {version.ToString(version.Build == 0 ? 2 : 3)}", window.Title);
             Assert.Equal(1, ((ProgressBar)window.FindName("ScanProgressBar")).Maximum);
             Invoke(window, "StartScan", root.Name, "auto");
             await WaitUntil(() => !service.IsScanning);
@@ -37,8 +39,10 @@ public sealed class WpfViewTests
             await Field<Task>(window, "_listBuildTask");
             Assert.Equal(DirectoryPage.PageSize, list.Items.Count);
             Assert.Contains(1250.ToString("N0"), ((TextBlock)window.FindName("ListResultCount")).Text);
+            var expandedListing = Field<DirectoryViewModel>(window, "_directoryListing");
             Invoke(window, "OnNextPageClick", window, new RoutedEventArgs());
             await Field<Task>(window, "_listBuildTask");
+            Assert.Same(expandedListing, Field<DirectoryViewModel>(window, "_directoryListing"));
             Assert.Equal("item-0200.bin", ((FileItemView)list.Items[0]).Name);
             ((TextBox)window.FindName("SearchBox")).Text = "item-12";
             Invoke(window, "RebuildFileList");
@@ -48,6 +52,7 @@ public sealed class WpfViewTests
             Assert.Equal(Visibility.Visible, ((Border)window.FindName("SelectedInfoBorder")).Visibility);
             Invoke(window, "ShowLandingView");
             Assert.Null(Field<FsNode?>(window, "_viewRoot"));
+            Assert.Null(Field<DirectoryViewModel?>(window, "_directoryListing"));
             Assert.Null(Field<DirectoryViewSession>(window, "_viewSession").Root);
             Assert.Null(((SunburstControl)window.FindName("Burst")).ViewRoot);
             Assert.Empty(list.Items);

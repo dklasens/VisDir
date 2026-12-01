@@ -293,6 +293,7 @@ public static class TreeSerializer
 
         FsNode? root = null;
         var parentStack = new Stack<(FsNode Node, uint RemainingChildren)>();
+        ulong pendingChildren = 0; // Total remaining slots across all open parents.
         for (ulong i = 0; i < nodeCount; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -349,8 +350,7 @@ public static class TreeSerializer
             {
                 var parent = parentStack.Pop();
                 parent.Node.AddChild(node);
-                if (parent.RemainingChildren == 0)
-                    throw new InvalidDataException("Snapshot topology contains an overfull parent.");
+                pendingChildren--;
                 parent.RemainingChildren--;
                 if (parent.RemainingChildren > 0) parentStack.Push(parent);
             }
@@ -360,13 +360,10 @@ public static class TreeSerializer
                 // Snapshot bomb guard: childCount is bounded by nodes left minus what
                 // ancestors already owe, so a huge count can't preallocate memory.
                 ulong remaining = nodeCount - i - 1;
-                ulong stackOwed = 0;
-                foreach ((FsNode _, uint owed) in parentStack) stackOwed += owed;
-                if (stackOwed > remaining || childCount > remaining - stackOwed)
+                if (pendingChildren + childCount > remaining)
                     throw new InvalidDataException($"Node {i:N0} has more children than nodes left.");
-                // Declared up front: presize once so the child batch appends without regrowth.
-                // Capped to remaining (int-safe: childCount already <= int.MaxValue above).
-                node.EnsureCapacity((int)Math.Min((ulong)childCount, remaining));
+                pendingChildren += childCount;
+                node.EnsureCapacity((int)childCount);
                 parentStack.Push((node, childCount));
             }
             if (progress is not null && (i & 1023) == 1023 && Environment.TickCount64 - lastReport >= 100)

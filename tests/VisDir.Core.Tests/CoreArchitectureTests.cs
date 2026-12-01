@@ -168,8 +168,10 @@ public class CoreArchitectureTests
         Assert.True(stream.CanRead);
     }
 
-    [Fact]
-    public void V2SnapshotStillLoadsAndFreezes()
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(2u)]
+    public void V2SnapshotReservesNodesForOutstandingSiblings(uint nestedChildren)
     {
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -178,11 +180,19 @@ public class CoreArchitectureTests
             Text(writer, "C:\\"); Text(writer, "Legacy"); Text(writer, "NTFS");
             writer.Write(123UL); writer.Write(4096u); writer.Write(8192UL); writer.Write(4096UL);
             Text(writer, "generic"); writer.Write(1L); writer.Write(1L); writer.Write(0L); writer.Write(4096UL); writer.Write(5.0);
-            writer.Write(2UL);
-            LegacyNode(writer, NodeFlags.Directory, 0, 0, 1, "C:\\");
+            writer.Write(4UL);
+            LegacyNode(writer, NodeFlags.Directory, 0, 0, 2, "C:\\");
+            LegacyNode(writer, NodeFlags.Directory, 0, 0, nestedChildren, "folder");
             LegacyNode(writer, NodeFlags.None, 42, 4096, 0, "file");
+            LegacyNode(writer, NodeFlags.None, 43, 0, 0, "sibling");
         }
         stream.Position = 0;
+        if (nestedChildren == 2)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => TreeSerializer.Read(stream));
+            Assert.Contains("more children than nodes left", error.Message);
+            return;
+        }
         ScanResult loaded = TreeSerializer.Read(stream);
         Assert.Equal(4096UL, loaded.Root.TotalAllocated);
         Assert.Equal(123UL, loaded.Root.Children![0].VolumeKey);
