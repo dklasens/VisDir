@@ -23,25 +23,31 @@ public sealed class ScanCoordinator
     public bool ShouldRequestElevation(string mode, string path)
     {
         if (mode is not ("auto" or "generic" or "mft")) throw new ArgumentException("Unknown scanner mode.", nameof(mode));
-        if (mode == "generic" || _isElevated()) return false;
-        if (mode == "mft") return true;
-        string normalized = PathUtils.NormalizeScanRoot(path);
-        return normalized.Length == 3 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':'
-            && string.Equals(_query(normalized).FileSystemName, "NTFS", StringComparison.OrdinalIgnoreCase);
+        return !_isElevated() && CanUseMft(mode, path);
     }
 
     public ScannerSelection Select(string mode, string path)
     {
         if (mode is not ("auto" or "generic" or "mft")) throw new ArgumentException("Unknown scanner mode.", nameof(mode));
-        string normalized = PathUtils.NormalizeScanRoot(path);
-        bool wholeVolume = string.Equals(Path.GetPathRoot(normalized), normalized, StringComparison.OrdinalIgnoreCase);
-        bool ntfs = mode != "generic" && (wholeVolume || mode == "mft")
-            && string.Equals(_query(normalized).FileSystemName, "NTFS", StringComparison.OrdinalIgnoreCase);
+        bool ntfs = CanUseMft(mode, path);
         bool useMft = ntfs && _isElevated();
         if (mode == "mft" && ntfs && !useMft) throw new AdminRequiredException();
         string engine = useMft ? "mft" : "generic";
         return new ScannerSelection(_create(engine), engine, useMft ? "Reading NTFS metadata" : "Reading folders");
     }
+
+    private bool CanUseMft(string mode, string path)
+    {
+        if (mode == "generic") return false;
+        string normalized = PathUtils.NormalizeScanRoot(path);
+        if (normalized.StartsWith(@"\\", StringComparison.Ordinal) || (mode == "auto" && normalized.Length != 3)) return false;
+        return SupportsFastScan(_query(normalized));
+    }
+
+    public static bool SupportsFastScan(VolumeInfo volume) =>
+        string.Equals(volume.FileSystemName, "NTFS", StringComparison.OrdinalIgnoreCase) &&
+        Path.GetPathRoot(volume.RootPath) is { Length: 3 } drive && char.IsAsciiLetter(drive[0]) && drive[1] == ':' &&
+        new DriveInfo(drive).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram;
 
     public ScanResult Run(ScanOptions options, string mode, CancellationToken cancellationToken,
         IProgress<ScanProgress>? progress, Action<ScannerSelection>? selected = null)

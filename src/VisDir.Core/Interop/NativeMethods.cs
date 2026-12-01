@@ -12,6 +12,11 @@ public static unsafe class NativeMethods
     public const uint FILE_SHARE_DELETE = 0x00000004;
     public const uint OPEN_EXISTING = 3;
     public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    public const uint FILE_READ_ATTRIBUTES = 0x80;
+    public const uint FILE_READ_DATA = 1;
+    public const uint FSCTL_QUERY_ALLOCATED_RANGES = 0x940CF;
+    public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    public const uint FILE_FLAG_OPEN_NO_RECALL = 0x00100000;
 
     public const int ERROR_ACCESS_DENIED = 5;
     public const int ERROR_NO_MORE_FILES = 18;
@@ -54,6 +59,10 @@ public static unsafe class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "DeviceIoControl")]
+    public static extern bool QueryAllocatedRanges(IntPtr file, uint controlCode, IntPtr input, uint inputSize,
+        IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetFileInformationByHandleEx(

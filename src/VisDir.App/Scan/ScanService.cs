@@ -188,7 +188,7 @@ public sealed class ScanService : IDisposable
         CancellationToken token, IProgress<ScanProgress> progress)
         => RunWorkerAsync(options, mode, token, progress, Environment.ProcessPath!);
 
-    internal static NamedPipeServerStream CreateWorkerPipe(string pipeName)
+    internal static NamedPipeServerStream CreateWorkerPipe(string pipeName, bool elevatedWorker = false)
     {
         // CurrentUserOnly also compares integrity/elevation on Windows, which rejects
         // our elevated child. The protected SID ACL admits this user at either level.
@@ -198,6 +198,11 @@ public sealed class ScanService : IDisposable
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.SetOwner(sid);
         security.AddAccessRule(new PipeAccessRule(sid, PipeAccessRights.FullControl, AccessControlType.Allow));
+        // UAC can launch the intended worker under a different administrator account.
+        // Both endpoints verify the peer PID before exchanging scan data.
+        if (elevatedWorker)
+            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                PipeAccessRights.ReadWrite, AccessControlType.Allow));
         return NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 64 * 1024, 64 * 1024, security);
     }
@@ -210,8 +215,8 @@ public sealed class ScanService : IDisposable
         if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath)) throw new IOException("The scanner executable is unavailable.");
         var transportClock = Stopwatch.StartNew();
         string pipeName = "visdir-" + Guid.NewGuid().ToString("N");
-        using var pipe = CreateWorkerPipe(pipeName);
         bool elevate = new ScanCoordinator().ShouldRequestElevation(mode, options.Path);
+        using var pipe = CreateWorkerPipe(pipeName, elevate);
         var start = new ProcessStartInfo
         {
             FileName = executablePath, UseShellExecute = elevate, CreateNoWindow = !elevate,

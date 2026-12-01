@@ -15,7 +15,6 @@ public static class ScannerCli
     {
         try
         {
-            TokenPrivilegeManager.TryEnableBackupPrivileges();
             return Run(args);
         }
         catch (OperationCanceledException)
@@ -34,7 +33,6 @@ public static class ScannerCli
 
     private static int Run(string[] args)
     {
-        TokenPrivilegeManager.TryEnableBackupPrivileges();
         string? path = null;
         string? outFile = null;
         bool report = false;
@@ -178,6 +176,7 @@ public static class ScannerCli
     /// <summary>Dumps raw $MFT record #0 diagnostics to understand run-list structure.</summary>
     private static unsafe int RunMftProbe(string path)
     {
+        TokenPrivilegeManager.TryEnableBackupPrivileges();
         string device = NtfsMftScanner.GetVolumeDevice(PathUtils.NormalizeScanRoot(path));
         IntPtr hVol = NativeMethods.CreateFileW(device, NtfsNative.GenericRead,
             NtfsNative.ShareReadWriteDelete, IntPtr.Zero, NtfsNative.OpenExisting, 0, IntPtr.Zero);
@@ -302,6 +301,8 @@ public static class ScannerCli
         Console.WriteLine($"Comparable allocation: MFT={comparison.PrimaryBytes:N0}, Compatible={comparison.ReferenceBytes:N0} bytes");
         if (comparison.ExcludedBytes > 0)
             Console.WriteLine($"Explicitly excluded MFT metadata/stream allocation: {comparison.ExcludedBytes:N0} bytes");
+        if (comparison.ResidentReferenceBytes > 0)
+            Console.WriteLine($"Compatible bytes stored inside MFT records: {comparison.ResidentReferenceBytes:N0} (already accounted for by the MFT)");
         foreach (string detail in comparison.Details) Console.WriteLine("  " + detail);
         if (comparison.MismatchCount > comparison.Details.Count)
             Console.WriteLine($"  {comparison.MismatchCount - comparison.Details.Count:N0} additional mismatches");

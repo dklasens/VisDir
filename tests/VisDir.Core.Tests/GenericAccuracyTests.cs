@@ -8,6 +8,40 @@ namespace VisDir.Core.Tests;
 
 public sealed class GenericAccuracyTests
 {
+    [Fact]
+    public void FreshSparseWritesAreMeasuredOrReportedAsPending()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "visdir-sparse-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            void MakeSparse(string name, bool write)
+            {
+                using var file = File.Create(Path.Combine(folder, name));
+                Assert.True(DeviceIoControl(file.SafeFileHandle, 0x900C4 /* FSCTL_SET_SPARSE */,
+                    IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero));
+                file.SetLength(64L << 20);
+                if (write) file.WriteByte(123);
+            }
+            MakeSparse("hole", false);
+            MakeSparse("written", true);
+            using var scanner = new GenericScanner();
+            var result = scanner.Scan(new ScanOptions { Path = folder }, default, null);
+            Assert.Equal(0UL, result.Root.Children!.Single(n => n.Name == "hole").AllocatedSize);
+            var written = result.Root.Children!.Single(n => n.Name == "written");
+            Assert.Equal(64UL << 20, written.LogicalSize);
+            if (written.AllocatedSize == 0)
+                Assert.Contains(result.Issues, i => i.Path == written.GetPath() && i.Reason.Contains("Rescan after writes settle"));
+            else Assert.InRange(written.AllocatedSize, 1UL, 64UL << 20);
+            Assert.DoesNotContain(result.Issues, i => i.Path == Path.Combine(folder, "hole"));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code,
+        IntPtr input, uint inputSize, IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
+
     private unsafe delegate int ParseBatch(byte* data, int length, List<FsNode> sink, bool extended, ulong volume);
 
     [Fact]

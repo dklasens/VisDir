@@ -336,7 +336,22 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
 
             foreach (FsNode child in children)
             {
-                if ((child.Flags & NodeFlags.Directory) == 0) continue;
+                if (!child.IsDirectory)
+                {
+                    // Directory entries can lag writes that allocate new sparse ranges.
+                    // Avoid opening ordinary files, cloud placeholders and reparse points.
+                    if ((child.Flags & (NodeFlags.SparseFile | NodeFlags.ReparsePoint | NodeFlags.CloudPlaceholder)) == NodeFlags.SparseFile)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string path = JoinDirFast(dirPath, child.Name);
+                        if (RefreshSparseAllocation(path, child) is { } issue)
+                        {
+                            Interlocked.Increment(ref _errors);
+                            AddIssue(path, issue);
+                        }
+                    }
+                    continue;
+                }
                 // Only name-surrogate links (symlink/junction/mount-point, tag family 0xA0)
                 // are never followed. Other reparse tags (e.g. cloud 0x90 dirs) are ordinary
                 // directories with real children and must be descended. Tag 0 means the
@@ -394,6 +409,49 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
             _cancelled = true;
             writer.TryComplete();
         }
+    }
+
+    private static unsafe string? RefreshSparseAllocation(string path, FsNode node)
+    {
+        const string unverified = "Could not verify sparse allocation; using the directory estimate";
+        IntPtr file = NativeMethods.CreateFileW(PathUtils.Extend(path), NativeMethods.FILE_READ_ATTRIBUTES | NativeMethods.FILE_READ_DATA,
+            NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE | NativeMethods.FILE_SHARE_DELETE,
+            IntPtr.Zero, NativeMethods.OPEN_EXISTING, NativeMethods.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FILE_FLAG_OPEN_NO_RECALL, IntPtr.Zero);
+        if (file == (IntPtr)(-1)) return unverified;
+        try
+        {
+            // A replacement between enumeration and open must not contribute bytes to the old file ID.
+            if (node.Identity.IsKnown)
+            {
+                ulong* id = stackalloc ulong[3]; // FILE_ID_INFO: serial followed by the 128-bit ID.
+                if (!NativeMethods.GetFileInformationByHandleEx(file, 18 /* FileIdInfo */, (IntPtr)id, 24) ||
+                    (node.VolumeKey != 0 && id[0] != node.VolumeKey) || id[1] != (ulong)node.FileKey || id[2] != node.FileKeyHigh)
+                    return unverified;
+            }
+            long* info = stackalloc long[3]; // FILE_STANDARD_INFO starts with AllocationSize and EndOfFile.
+            if (!NativeMethods.GetFileInformationByHandleEx(file, 1 /* FileStandardInfo */, (IntPtr)info, 24) ||
+                info[0] < 0 || info[1] < 0) return unverified;
+            node.AllocatedSize = (ulong)info[0];
+            node.LogicalSize = (ulong)info[1];
+            if (node.AllocatedSize > 0 || node.LogicalSize == 0) return null;
+
+            // NTFS can expose a buffered write through QUERY_ALLOCATED_RANGES before
+            // assigning any physical clusters. Logical ranges are not physical byte counts.
+            long* range = stackalloc long[2] { 0, info[1] };
+            long* firstRange = stackalloc long[2];
+            bool ok = NativeMethods.QueryAllocatedRanges(file, NativeMethods.FSCTL_QUERY_ALLOCATED_RANGES,
+                (IntPtr)range, 16, (IntPtr)firstRange, 16, out uint returned, IntPtr.Zero);
+            if (!ok && Marshal.GetLastWin32Error() != NativeMethods.ERROR_MORE_DATA)
+                return "Windows reported zero sparse allocation; data ranges could not be verified";
+            if (ok && returned == 0) return null; // A genuinely empty sparse file.
+            if (NativeMethods.GetFileInformationByHandleEx(file, 1, (IntPtr)info, 24) && info[0] > 0)
+            {
+                node.AllocatedSize = (ulong)info[0];
+                return null;
+            }
+            return "Sparse data is present and Windows still reports zero disk allocation. Rescan after writes settle.";
+        }
+        finally { NativeMethods.CloseHandle(file); }
     }
 
     /// <summary>Per-worker JoinDir reusing the thread's StringBuilder (no intermediate "\\" string).</summary>

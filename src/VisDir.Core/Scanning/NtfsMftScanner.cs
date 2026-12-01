@@ -490,6 +490,7 @@ public sealed class NtfsMftScanner : IDiskScanner
             baseInfo.Compressed |= ext.Compressed;
             baseInfo.Sparse |= ext.Sparse;
             baseInfo.HasPrimaryData |= ext.HasPrimaryData;
+            baseInfo.PrimaryDataResident |= ext.PrimaryDataResident;
             baseInfo.Reparse |= ext.Reparse;
             baseInfo.Offline |= ext.Offline;
             baseInfo.Incomplete |= ext.Incomplete;
@@ -892,6 +893,8 @@ public sealed class NtfsMftScanner : IDiskScanner
         else
         {
             node.LogicalSize = e.LogicalSize;
+            if (e.HasPrimaryData && e.PrimaryDataResident && e.DataAllocatedSize == 0)
+                node.Flags |= NodeFlags.ResidentData;
             // Resident streams occupy the MFT record and require no separate clusters;
             // $MFT itself is represented in the tree and accounts for that storage.
             // System files like $Secure/$ObjId carry directory-index allocation

@@ -18,4 +18,6 @@ public enum NodeFlags : ushort
     Hardlinked = 1 << 11,
     /// <summary>Transient in-memory hint: children are in <see cref="TreeOps.Finalize"/> order. Never persisted; cleared on mutation.</summary>
     ChildrenSorted = 1 << 12,
+    /// <summary>Live MFT evidence for --diff. The unnamed stream occupies its file record.</summary>
+    ResidentData = 1 << 13,
 }

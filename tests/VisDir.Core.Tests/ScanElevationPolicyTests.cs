@@ -12,6 +12,8 @@ public sealed class ScanElevationPolicyTests
     [InlineData("auto", @"C:\Users", "NTFS", false, false)]
     [InlineData("auto", @"\\server\share", "NTFS", false, false)]
     [InlineData("mft", @"C:\Users", "NTFS", false, true)]
+    [InlineData("mft", @"\\server\share", "NTFS", false, false)]
+    [InlineData("mft", @"D:\folder", "exFAT", false, false)]
     public void RequestsElevationForAutomaticNtfsDrivesAndExplicitProtectedScans(
         string mode, string path, string filesystem, bool elevated, bool expected)
     {

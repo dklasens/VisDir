@@ -33,6 +33,9 @@ public sealed class WpfViewTests
             Invoke(window, "StartScan", root.Name, "auto");
             await WaitUntil(() => !service.IsScanning);
             Assert.Same(root, ((SunburstControl)window.FindName("Burst")).ViewRoot);
+            string coverage = Assert.IsType<string>(((TextBlock)window.FindName("CurrentFolderTotalSize")).ToolTip);
+            Assert.Contains("Alternate data streams", coverage);
+            Assert.Equal(coverage, ((Border)window.FindName("EngineBadge")).ToolTip);
             var list = (ListBox)window.FindName("ChildrenList");
             Assert.Contains(list.Items.OfType<FileItemView>(), row => row.IsAggregated);
             Invoke(window, "OnShowAllItemsClick", window, new RoutedEventArgs());

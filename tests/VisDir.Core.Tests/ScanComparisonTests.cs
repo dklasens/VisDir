@@ -5,6 +5,36 @@ namespace VisDir.Core.Tests;
 public sealed class ScanComparisonTests
 {
     [Theory]
+    [InlineData(80, 80, true, true)]
+    [InlineData(81, 88, true, true)]
+    [InlineData(81, 96, true, false)]
+    [InlineData(81, 88, false, false)]
+    public void OnlyConfirmedResidentDataMayExplainDirectoryAllocation(int logical, int allocated, bool resident, bool passes)
+    {
+        var mft = File("tiny", 0);
+        var generic = File("tiny", (ulong)allocated);
+        mft.LogicalSize = generic.LogicalSize = (ulong)logical;
+        mft.FileKey = generic.FileKey = 42;
+        if (resident) mft.Flags |= NodeFlags.ResidentData;
+        var result = ScanComparison.Compare(Result("mft", mft), Result("generic", generic));
+        Assert.Equal(passes ? ComparisonStatus.Passed : ComparisonStatus.Failed, result.Status);
+        Assert.Equal(passes ? allocated : 0, result.ResidentReferenceBytes);
+    }
+
+    [Fact]
+    public void ResidentHardlinksMayOnlyBeAdjustedOncePerIdentity()
+    {
+        var a = File("a", 0); var b = File("b", 0);
+        a.Flags = b.Flags = NodeFlags.ResidentData;
+        a.LogicalSize = b.LogicalSize = 80;
+        var peerA = File("a", 80); var peerB = File("b", 80);
+        foreach (var node in new[] { a, b, peerA, peerB }) node.FileKey = 42;
+        var result = ScanComparison.Compare(Result("mft", a, b), Result("generic", peerA, peerB));
+        Assert.Equal(ComparisonStatus.Failed, result.Status);
+        Assert.Equal(80, result.ResidentReferenceBytes);
+    }
+
+    [Theory]
     [InlineData(200_000_000UL, 100_000_000UL)]
     [InlineData(100_000_000UL, 0UL)]
     [InlineData(0UL, 100_000_000UL)]

@@ -29,8 +29,8 @@ public static class WorkerHost
 
     private static async Task<int> RunAsync(string pipeName, int expectedServerProcessId)
     {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeAccessRights.ReadWrite,
+            PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification, HandleInheritability.None);
         await pipe.ConnectAsync(30_000).ConfigureAwait(false);
         VerifyServer(pipe, expectedServerProcessId);
         using var reader = new BinaryReader(pipe, Encoding.UTF8, leaveOpen: true);

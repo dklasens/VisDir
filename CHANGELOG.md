@@ -3,6 +3,14 @@
 All notable changes to VisDir are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.1] - 2026-12-02
+
+- Browsing and ordinary folder scans run with the launching user's permissions. Windows requests administrator approval for the Fast NTFS worker on a local NTFS drive. Cancelling the prompt leaves VisDir open.
+- After a per-machine in-app update, the desktop shell opens the new window as the desktop user and the updater waits for that window to report a healthy start.
+- The Compatible badge and folder total explain that they cover default file data and exclude alternate streams and directory indexes.
+- Compatible checks sparse-file allocation by handle. If Windows has buffered a write and still reports zero physical allocation, scan details identify the file for a rescan. Cloud placeholders and reparse points keep their enumeration-only path.
+- Cross-engine verification recognises NTFS directory listings' aligned sizes for data stored inside an MFT record. The report shows the adjustment separately and continues to check file identity, paths and unexplained allocation differences.
+
 ## [1.3.0] - 2026-12-02
 
 - The window title shows **VisDir 1.3** on the drive picker and while scanning or browsing.

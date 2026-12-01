@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -284,7 +283,7 @@ public partial class MainWindow : Window
         Topmost = false;
 
         // The transactional updater waits for this signal before deleting its rollback copy.
-        UpdateService.ReportHealthyStart();
+        UpdatedAppStartup.ReportReady();
 
         _ = CheckForUpdatesAsync(silent: true);
 
@@ -381,6 +380,7 @@ public partial class MainWindow : Window
         _listCancellation = null;
         _listBuildTask = Task.CompletedTask;
         _directoryListing = null;
+        CurrentFolderTotalSize.ToolTip = null;
         Interlocked.Increment(ref _layoutSequence);
         Interlocked.Increment(ref _listSequence);
         _filterDebounce.Stop();
@@ -548,12 +548,13 @@ public partial class MainWindow : Window
             if (!_scanner.IsCurrent(scanId) || !_viewSession.IsCurrent(generation, result.Root) || _closed) return;
             string engineKey = result.EngineName.Trim().ToLowerInvariant();
             EngineBadgeText.Text = engineKey == "mft" ? "FAST NTFS" : "COMPATIBLE";
-            EngineBadge.ToolTip = engineKey == "mft"
+            EngineBadge.ToolTip = CurrentFolderTotalSize.ToolTip = engineKey == "mft"
                 ? "Fast NTFS reads filesystem metadata, including allocated streams and directory indexes."
-                : "Compatible scan uses Windows directory enumeration. Some protected files may be unavailable.";
+                : "Compatible measures the default file data reported by Windows. Alternate data streams and directory indexes are excluded. Protected folders may be unavailable.";
             EngineBadge.Visibility = Visibility.Visible;
             RescanButton.Visibility = Visibility.Visible;
-            FastScanButton.Visibility = engineKey != "mft" && result.RequestedEngine != "mft" && !IsElevated()
+            FastScanButton.Visibility = engineKey != "mft" && result.RequestedEngine != "mft" &&
+                ScanCoordinator.SupportsFastScan(result.Volume)
                 ? Visibility.Visible : Visibility.Collapsed;
             ScanWarningText.Text = result.Stats.ErrorCount > 0 ? $"{result.Stats.ErrorCount:N0} scan issues"
                 : result.Completeness == ScanCompleteness.Partial ? "Partial scan" : "Scan details";
@@ -1121,12 +1122,6 @@ public partial class MainWindow : Window
             }
         }
         catch { }
-    }
-
-    private static bool IsElevated()
-    {
-        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
     private static bool PathsEqual(string? left, string? right) => left is not null && right is not null &&

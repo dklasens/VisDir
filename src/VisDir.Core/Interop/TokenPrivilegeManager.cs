@@ -141,23 +141,10 @@ public static class TokenPrivilegeManager
     }
 
     /// <summary>
-    /// Attempts to enable backup privileges (<c>SeBackupPrivilege</c>, <c>SeRestorePrivilege</c>,
-    /// and <c>SeManageVolumePrivilege</c>) for the current process token.
+    /// Enables only the read privilege used by scanners opening files with backup semantics.
     /// Returns true if <c>SeBackupPrivilege</c> was successfully enabled.
     /// Guaranteed to never throw.
     /// </summary>
     public static bool TryEnableBackupPrivileges()
-    {
-        try
-        {
-            bool backup = TryEnablePrivilege(SE_BACKUP_NAME);
-            TryEnablePrivilege(SE_RESTORE_NAME);
-            TryEnablePrivilege(SE_MANAGE_VOLUME_NAME);
-            return backup;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => TryEnablePrivilege(SE_BACKUP_NAME);
 }

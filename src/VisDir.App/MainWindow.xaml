@@ -345,9 +345,9 @@
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <Expander Header="Scan options" Foreground="{DynamicResource DimBrush}" FontSize="11.5">
                             <ComboBox x:Name="LandingScanModeBox" Width="170" Height="32" Margin="0,6,0,0" SelectedIndex="0">
-                                <ComboBoxItem Content="Automatic (recommended)" Tag="auto" ToolTip="Fast NTFS when available. Administrator permission is requested when VisDir opens. Other drives use Compatible."/>
+                                <ComboBoxItem Content="Automatic (recommended)" Tag="auto" ToolTip="A whole local NTFS drive uses Fast NTFS and may request administrator permission for the scanner. Folders and other drives use Compatible."/>
                                 <ComboBoxItem Content="Fast NTFS (Admin)" Tag="mft"/>
-                                <ComboBoxItem Content="Compatible" Tag="generic"/>
+                                <ComboBoxItem Content="Compatible" Tag="generic" ToolTip="Measures default file data. Alternate data streams and directory indexes are excluded."/>
                             </ComboBox>
                             </Expander>
                         </StackPanel>

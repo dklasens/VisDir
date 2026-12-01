@@ -171,6 +171,35 @@ public sealed class ScanServiceTests
         finally { Directory.Delete(fixture, true); }
     }
 
+    [Fact]
+    public async Task DesktopLaunchedUpdateSignalsOnlyAfterItsWindowStarts()
+    {
+        string operation = Guid.NewGuid().ToString("N");
+        var start = new ProcessStartInfo(BuiltApplication()) { UseShellExecute = false };
+        start.ArgumentList.Add("--updated-window");
+        start.ArgumentList.Add(operation);
+        using var app = Process.Start(start)!;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            EventWaitHandle? ready;
+            while (!EventWaitHandleAcl.TryOpenExisting(@"Local\VisDir-update-window-" + operation,
+                    EventWaitHandleRights.Synchronize, out ready))
+            {
+                Assert.False(app.HasExited);
+                await Task.Delay(50, timeout.Token);
+            }
+            using (ready) Assert.True(ready.WaitOne(TimeSpan.FromSeconds(10)));
+            app.Refresh();
+            Assert.False(app.HasExited);
+            Assert.NotEqual(IntPtr.Zero, app.MainWindowHandle);
+        }
+        finally
+        {
+            if (!app.HasExited && (!app.CloseMainWindow() || !app.WaitForExit(3000))) app.Kill();
+        }
+    }
+
     [Theory]
     [InlineData("cancel")]
     [InlineData("loading")]

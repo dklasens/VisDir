@@ -314,6 +314,9 @@ public sealed partial class UpdateService
 
     internal static bool IsUnderRoot(string path, string rootPrefix) =>
         Path.GetFullPath(path).StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+    internal static bool HasPendingStartupHealthCheck =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(HealthMarkerEnvironmentVariable));
+
     public static void ReportHealthyStart()
     {
         string? marker = Environment.GetEnvironmentVariable(HealthMarkerEnvironmentVariable);
@@ -332,8 +335,6 @@ public sealed partial class UpdateService
             // A failed marker causes the external helper to roll back this update.
         }
     }
-    internal static bool HasPendingStartupHealthCheck =>
-        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(HealthMarkerEnvironmentVariable));
     internal static string ExtractUpdateArchive(string zipPath, string? destination = null)
     {
         string staging = Path.GetFullPath(destination ??

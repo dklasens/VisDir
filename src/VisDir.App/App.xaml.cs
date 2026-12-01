@@ -1,5 +1,3 @@
-using System.Configuration;
-using System.Data;
 using System.IO;
 using System.Windows;
 using VisDir.Scanner;
@@ -14,8 +12,6 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
-        VisDir.Core.Interop.TokenPrivilegeManager.TryEnableBackupPrivileges();
-
         if (e.Args is ["--worker-pipe", var pipeName, var parentId])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -40,11 +36,7 @@ public partial class App : Application
 
         try
         {
-            StartupElevationResult elevation = StartupElevation.Ensure(e.Args,
-                VisDir.Core.ScanCoordinator.IsElevated(), Environment.ProcessPath
-                    ?? throw new InvalidOperationException("The application path is unavailable."), Environment.CurrentDirectory,
-                reportHealthyStart: UpdateService.HasPendingStartupHealthCheck ? UpdateService.ReportHealthyStart : null);
-            if (elevation != StartupElevationResult.Continue)
+            if (UpdatedAppStartup.HandOff(e.Args))
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 Shutdown();
@@ -53,14 +45,11 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            SafeLog($"[Startup elevation] {ex}");
-            MessageBox.Show($"VisDir could not start with administrator access.\n\n{ex.Message}",
-                "Unable to start VisDir", MessageBoxButton.OK, MessageBoxImage.Error);
+            SafeLog($"[Update startup] {ex}");
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            Shutdown(1);
+            Shutdown(1); // The updater restores the previous version.
             return;
         }
-
         SafeLog($"[App] OnStartup at {DateTime.Now}");
         AppDomain.CurrentDomain.UnhandledException += (s, args) =>
         {

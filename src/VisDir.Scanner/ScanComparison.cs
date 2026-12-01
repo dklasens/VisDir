@@ -4,7 +4,8 @@ namespace VisDir.Scanner;
 
 internal enum ComparisonStatus { Passed, Failed, Inconclusive }
 internal sealed record ComparisonResult(ComparisonStatus Status, IReadOnlyList<string> Details,
-    long MismatchCount = 0, decimal PrimaryBytes = 0, decimal ReferenceBytes = 0, decimal ExcludedBytes = 0);
+    long MismatchCount = 0, decimal PrimaryBytes = 0, decimal ReferenceBytes = 0, decimal ExcludedBytes = 0,
+    decimal ResidentReferenceBytes = 0);
 
 /// <summary>Compares the same allocation categories and every path, with hardlink bytes grouped by identity.</summary>
 internal static class ScanComparison
@@ -54,6 +55,8 @@ internal static class ScanComparison
         bool identities = (common & AccountingFeatures.FileIdentity) != 0;
         var leftGroups = new Dictionary<FileIdentity, decimal>();
         var rightGroups = new Dictionary<FileIdentity, decimal>();
+        var countedResident = new HashSet<FileIdentity>();
+        decimal residentReferenceBytes = 0;
         decimal primaryBytes = 0, referenceBytes = 0;
         foreach ((string path, FsNode node) in left)
         {
@@ -70,10 +73,21 @@ internal static class ScanComparison
             if (node.IsDirectory != peer.IsDirectory)
             {
                 Mismatch($"File/directory type differs: {path}");
-                continue;
             }
             if (!TryComparableBytes(peer, common, out decimal peerBytes))
                 return new ComparisonResult(ComparisonStatus.Failed, [$"Allocation subsets exceed the allocation for {path}."], 1);
+            // NTFS directory enumeration reports the eight-byte-aligned resident value.
+            // Only the MFT can establish residency. Never infer it from a small size.
+            if ((node.Flags & NodeFlags.ResidentData) != 0 && HasIdentity(node) && !node.IsDirectory && !peer.IsDirectory && bytes == 0 &&
+                node.LogicalSize == peer.LogicalSize && peerBytes > 0 &&
+                peerBytes == decimal.Ceiling(node.LogicalSize / 8m) * 8 &&
+                (!HasIdentity(peer) || node.Identity == peer.Identity) && countedResident.Add(node.Identity))
+            {
+                residentReferenceBytes += peerBytes;
+                peerBytes = 0;
+            }
+            referenceBytes += peerBytes;
+            if (identities && HasIdentity(peer) && !peer.IsDirectory) Add(rightGroups, peer.Identity, peerBytes);
             if (identities && HasIdentity(node) && HasIdentity(peer) && !node.IsDirectory)
             {
                 if (node.Identity != peer.Identity) Mismatch($"File identity differs (the file may have changed between scans): {path}");
@@ -82,11 +96,12 @@ internal static class ScanComparison
         }
         foreach ((string path, FsNode node) in right)
         {
+            if (left.ContainsKey(path)) continue;
             if (!TryComparableBytes(node, common, out decimal bytes))
                 return new ComparisonResult(ComparisonStatus.Failed, [$"Allocation subsets exceed the allocation for {path}."], 1);
             referenceBytes += bytes;
             if (identities && HasIdentity(node) && !node.IsDirectory) Add(rightGroups, node.Identity, bytes);
-            if (!left.ContainsKey(path)) Mismatch($"Missing from MFT scan: {path}");
+            Mismatch($"Missing from MFT scan: {path}");
         }
         if (identities)
         {
@@ -99,7 +114,7 @@ internal static class ScanComparison
         if (Different(primaryBytes, referenceBytes))
             Mismatch($"Comparable root allocation differs: MFT={primaryBytes:N0}, Compatible={referenceBytes:N0} bytes");
         return new ComparisonResult(mismatches == 0 ? ComparisonStatus.Passed : ComparisonStatus.Failed,
-            details, mismatches, primaryBytes, referenceBytes, excluded);
+            details, mismatches, primaryBytes, referenceBytes, excluded, residentReferenceBytes);
     }
 
     private static ComparisonResult Inconclusive(string detail) => new(ComparisonStatus.Inconclusive, [detail]);

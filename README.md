@@ -34,4 +34,16 @@ Download standalone self-contained packages from the [Releases](https://github.c
 2. If using a ZIP, extract the archive.
 3. Run **`VisDir.App.exe`** (the MSI adds a Start menu shortcut).
 
-When VisDir opens, Windows requests administrator permission before the main window appears. Approve it once, then choose a disk and click **Scan**, or choose a folder. Automatic NTFS drive scans read the MFT directly without another UAC prompt; folder scans and other filesystems use Compatible by default. The scanner runs in a separate process and inherits the app?s permissions. Cancelling the startup UAC prompt closes the app. Unsupported or incomplete MFT reads fall back to Compatible and report the reason.
+Open VisDir, choose a disk and click **Scan**, or choose a folder. In Automatic mode, a whole local NTFS drive uses Fast NTFS. Windows may request administrator approval for that scan worker. Cancelling the prompt leaves the drive picker open. Folder scans, network shares and other filesystems use Compatible without an administrator prompt. Unsupported or incomplete MFT reads fall back to Compatible and report the reason.
+
+Compatible measures default file data reported by Windows. Fast NTFS can also attribute alternate data streams and directory indexes. Small files stored inside the MFT need no separate clusters. The `--diff` report identifies their contribution when comparing the two engines.
+
+## Measuring scanner performance
+
+Run the same folder or UNC share with different worker counts using the Release benchmark. Replace the path below with your test folder and compare `--threads 1` with `--threads 8` or `--threads 0` (automatic).
+
+~~~powershell
+dotnet run --project benchmarks/VisDir.Benchmarks -c Release -- --scan 'C:\test-folder' --mode generic --threads 8 --iters 4
+~~~
+
+The benchmark reports scanning, in-memory snapshot transfer and view preparation separately. Record the first run and repeat runs separately. Windows and an SMB server can both cache metadata, so a first run alone does not establish cold-storage performance.
