@@ -11,7 +11,10 @@ public static class HardlinkAccounting
 
     /// <param name="onlyMarkedHardlinks">For an MFT tree before its first accounting pass,
     /// where the parser has already marked every entry belonging to a multi-name record.</param>
-    public static ulong Apply(FsNode root, CancellationToken cancellationToken = default, bool onlyMarkedHardlinks = false)
+    /// <param name="conflicts">Receives files whose names report different sizes. Windows refreshes
+    /// only the directory entry a file was written through, so its other names can be stale.</param>
+    public static ulong Apply(FsNode root, CancellationToken cancellationToken = default, bool onlyMarkedHardlinks = false,
+        ISet<FileIdentity>? conflicts = null)
     {
         var owners = new Dictionary<FileIdentity, FsNode>();
         var pending = new Stack<FsNode>();
@@ -29,6 +32,8 @@ public static class HardlinkAccounting
                 owners.Add(node.Identity, node);
                 continue;
             }
+            if (conflicts is not null && (node.LogicalSize != previous.LogicalSize || node.AllocatedSize != previous.AllocatedSize))
+                conflicts.Add(node.Identity);
             FsNode owner = previous, alias = node;
             if (ComparePaths(node.GetPath(), previous.GetPath()) < 0)
             {

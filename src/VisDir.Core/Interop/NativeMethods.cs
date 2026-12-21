@@ -18,6 +18,8 @@ public static unsafe class NativeMethods
     public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
     public const uint FILE_FLAG_OPEN_NO_RECALL = 0x00100000;
 
+    public const int ERROR_FILE_NOT_FOUND = 2;
+    public const int ERROR_PATH_NOT_FOUND = 3;
     public const int ERROR_ACCESS_DENIED = 5;
     public const int ERROR_NO_MORE_FILES = 18;
     public const int ERROR_NOT_SUPPORTED = 50;

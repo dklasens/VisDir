@@ -27,6 +27,7 @@ public sealed class NtfsMftScanner : IDiskScanner
     private const uint FileFlagSequentialScan = 0x08000000;
     private const uint ReparseTagMountPoint = 0xA0000003; // IO_REPARSE_TAG_MOUNT_POINT
     private const uint ReparseTagSymlink = 0xA000000C; // IO_REPARSE_TAG_SYMLINK
+    private const uint ReparseTagWof = 0x80000017; // IO_REPARSE_TAG_WOF (Compact OS, compact /exe)
 
     // $REPARSE_POINT tag (MftEntryInfo.ReparseTag, 0 when absent). Only
     // mount points and symlinks block descent; cloud placeholders (0x90 family)
@@ -245,7 +246,7 @@ public sealed class NtfsMftScanner : IDiskScanner
         var extensionRecNos = new List<long>(1024);
         var buffer = GC.AllocateUninitializedArray<byte>(ReadBufferSize);
         bool trace = Environment.GetEnvironmentVariable("VISDIR_TRACE_ERRORS") == "1";
-        long nSlots = 0, nMagic = 0, nFixup = 0, nStruct = 0, nNotInUse = 0, nDup = 0;
+        long nSlots = 0, nNotInUse = 0, nReread = 0, nDup = 0;
 
         long recordsSeen = 0;
         ulong bytesProcessed = 0;
@@ -273,7 +274,8 @@ public sealed class NtfsMftScanner : IDiskScanner
         {
             fixed (byte* bufPtr = buffer)
             {
-                void ParseBuffer(byte* basePtr, uint bytes, ulong baseOff)
+                // reread fetches one record again by its offset within the MFT.
+                void ParseBuffer(byte* basePtr, uint bytes, ulong baseOff, Func<ulong, byte[]> reread)
                 {
                     ulong baseRecNo = baseOff / recordSize;
                     uint usable = bytes - bytes % recordSize;
@@ -282,25 +284,14 @@ public sealed class NtfsMftScanner : IDiskScanner
                         if ((off & 0x003fffff) == 0) ct.ThrowIfCancellationRequested();
                         byte* rec = basePtr + off;
                         nSlots++;
-                        if (*rec != (byte)'F')
+                        if (!TryParseInUse(rec, (int)recordSize, out MftEntryInfo info, out string? error))
                         {
-                            if ((*(ushort*)(rec + 0x16) & 1) != 0)
-                                throw new IOException($"Invalid in-use MFT signature at record {baseRecNo + off / recordSize}.");
-                            continue;
+                            if (error is null) { nNotInUse++; continue; }
+                            nReread++;
+                            ulong recordOffset = baseOff + off;
+                            if (!RereadRecord(() => reread(recordOffset), (int)recordSize,
+                                    (long)(baseRecNo + off / recordSize), error, ct, out info)) { nNotInUse++; continue; }
                         }
-                        nMagic++;
-                        // Cheap pre-parse: the in-use flag sits at a fixed offset, so skip
-                        // dead slots without walking attributes (post-parse check stays).
-                        if (recordSize >= 0x18 && (*(ushort*)(rec + 0x16) & 1) == 0) { nNotInUse++; continue; }
-
-                        if (!NtfsRecordParser.TryParseRecord(rec, (int)recordSize, out MftEntryInfo info, out byte stage)
-                            || info.Incomplete)
-                        {
-                            if (stage == NtfsRecordParser.FailFixup) nFixup++;
-                            else if (stage == NtfsRecordParser.FailStructure) nStruct++;
-                            throw new IOException($"Incomplete in-use MFT record {baseRecNo + off / recordSize} (parse stage {stage}).");
-                        }
-                        if (!info.InUse) { nNotInUse++; continue; }
 
                         // Trust the read offset over the body: the body number can be stale
                         // on reused slots. Body stays as fallback when out of range.
@@ -354,6 +345,13 @@ public sealed class NtfsMftScanner : IDiskScanner
                     byte[] current = buffer;
                     ulong offset = 0;
                     Task<int>? pending = null;
+                    byte[] RereadFromFile(ulong recordOffset)
+                    {
+                        var bytes = new byte[recordSize];
+                        int count = RandomAccess.ReadAsync(handle, bytes.AsMemory(), checked((long)recordOffset), reads.Token)
+                            .AsTask().GetAwaiter().GetResult();
+                        return count == bytes.Length ? bytes : throw new IOException("Incomplete MFT record read.");
+                    }
                     try
                     {
                         while (remaining > 0)
@@ -375,7 +373,7 @@ public sealed class NtfsMftScanner : IDiskScanner
                                 pending = RandomAccess.ReadAsync(handle, nextBuffer.AsMemory(0, nextWant),
                                     checked((long)nextOffset), reads.Token).AsTask();
                             }
-                            fixed (byte* currentPtr = current) ParseBuffer(currentPtr, (uint)got, offset);
+                            fixed (byte* currentPtr = current) ParseBuffer(currentPtr, (uint)got, offset, RereadFromFile);
                             ReportProgress((uint)got);
                             remaining = nextRemaining;
                             offset = nextOffset;
@@ -421,7 +419,18 @@ public sealed class NtfsMftScanner : IDiskScanner
                                     $"Short MFT extent read at volume offset {pos}: wanted {want}, got {got} (remaining {remaining}).");
                             }
 
-                            ParseBuffer(bufPtr, got, mftBase);
+                            ulong chunkBase = mftBase;
+                            long chunkPosition = pos;
+                            byte[] RereadFromVolume(ulong recordOffset)
+                            {
+                                var bytes = new byte[recordSize];
+                                fixed (byte* pointer = bytes)
+                                    if (!NtfsNative.SetFilePointerEx(hVolume, chunkPosition + (long)(recordOffset - chunkBase), out _, 0)
+                                        || !NtfsNative.ReadFile(hVolume, pointer, recordSize, out uint count, IntPtr.Zero) || count != recordSize)
+                                        throw new IOException("Incomplete MFT record read.");
+                                return bytes;
+                            }
+                            ParseBuffer(bufPtr, got, mftBase, RereadFromVolume);
                             mftBase += got;
                             ReportProgress(got);
                             pos += got;
@@ -443,13 +452,49 @@ public sealed class NtfsMftScanner : IDiskScanner
         if (trace)
         {
             Console.Error.WriteLine(
-                $"MFTSTAT slots={nSlots} magic={nMagic} fixupFail={nFixup} structFail={nStruct} " +
-                $"notInUse={nNotInUse} dup={nDup} kept={entries.Count}");
+                $"MFTSTAT slots={nSlots} notInUse={nNotInUse} reread={nReread} dup={nDup} kept={entries.Count}");
         }
 
         MergeExtensionRecords(entries, extensionRecNos, ct);
         ZeroBadClus(entries);
         return entries;
+    }
+
+    /// <summary>Returns false with no error for an unused slot, or with the reason an in-use record is unreadable.</summary>
+    private static unsafe bool TryParseInUse(byte* rec, int recordSize, out MftEntryInfo info, out string? error)
+    {
+        info = default;
+        error = null;
+        // The in-use flag sits at a fixed offset, so skip dead slots without walking attributes.
+        if ((*(ushort*)(rec + 0x16) & 1) == 0) return false;
+        if (*rec != (byte)'F') { error = "invalid signature"; return false; }
+        if (NtfsRecordParser.TryParseRecord(rec, recordSize, out info, out byte stage) && !info.Incomplete) return info.InUse;
+        error = $"parse stage {stage}";
+        return false;
+    }
+
+    /// <summary>
+    /// A record caught halfway through a write on a live volume is readable moments later. Read it
+    /// again before giving up on the whole table; a record that stays unreadable still fails the scan.
+    /// Returns false when the slot has since been released.
+    /// </summary>
+    internal static unsafe bool RereadRecord(Func<byte[]> read, int recordSize, long recordNumber, string error,
+        CancellationToken ct, out MftEntryInfo info)
+    {
+        foreach (int delayMs in (ReadOnlySpan<int>)[2, 20, 100])
+        {
+            if (ct.WaitHandle.WaitOne(delayMs)) ct.ThrowIfCancellationRequested();
+            byte[] bytes;
+            try { bytes = read(); }
+            catch (IOException ex) { error = ex.Message; continue; }
+            fixed (byte* pointer = bytes)
+            {
+                if (TryParseInUse(pointer, recordSize, out info, out string? latest)) return true;
+                if (latest is null) return false;
+                error = latest;
+            }
+        }
+        throw new IOException($"Unreadable in-use MFT record {recordNumber} after repeated reads ({error}).");
     }
 
     // Rec #8 is NTFS-reserved metadata; its $Bad stream nominally spans the volume
@@ -486,6 +531,8 @@ public sealed class NtfsMftScanner : IDiskScanner
             // allocation. Never add continuation records to it.
             baseInfo.DataAllocatedSize = Math.Max(baseInfo.DataAllocatedSize, ext.DataAllocatedSize);
             baseInfo.AdsAllocatedSize = TreeOps.SaturatingAdd(baseInfo.AdsAllocatedSize, ext.AdsAllocatedSize);
+            baseInfo.WofAllocatedSize = TreeOps.SaturatingAdd(baseInfo.WofAllocatedSize, ext.WofAllocatedSize);
+            baseInfo.WofResident |= ext.WofResident;
             baseInfo.IndexAllocationSize = TreeOps.SaturatingAdd(baseInfo.IndexAllocationSize, ext.IndexAllocationSize);
             baseInfo.Compressed |= ext.Compressed;
             baseInfo.Sparse |= ext.Sparse;
@@ -881,9 +928,14 @@ public sealed class NtfsMftScanner : IDiskScanner
     internal static void ApplyInfo(FsNode node, in MftEntryInfo e, uint clusterSize)
     {
         if (e.Reparse) node.Flags |= NodeFlags.ReparsePoint;
-        node.StreamAllocatedSize = e.AdsAllocatedSize;
+        // Windows keeps a WOF-compressed file's contents in a named stream and presents them as
+        // the default data. The same stream name on any other file is an ordinary stream.
+        bool wof = e.ReparseTag == ReparseTagWof;
+        ulong data = wof ? TreeOps.SaturatingAdd(e.DataAllocatedSize, e.WofAllocatedSize) : e.DataAllocatedSize;
+        ulong streams = wof ? e.AdsAllocatedSize : TreeOps.SaturatingAdd(e.AdsAllocatedSize, e.WofAllocatedSize);
+        node.StreamAllocatedSize = streams;
         node.MetadataAllocatedSize = e.IndexAllocationSize;
-        node.AllocatedSize = TreeOps.SaturatingAdd(TreeOps.SaturatingAdd(e.DataAllocatedSize, e.AdsAllocatedSize), e.IndexAllocationSize);
+        node.AllocatedSize = TreeOps.SaturatingAdd(TreeOps.SaturatingAdd(data, streams), e.IndexAllocationSize);
 
         if (e.IsDirectory)
         {
@@ -895,6 +947,7 @@ public sealed class NtfsMftScanner : IDiskScanner
             node.LogicalSize = e.LogicalSize;
             if (e.HasPrimaryData && e.PrimaryDataResident && e.DataAllocatedSize == 0)
                 node.Flags |= NodeFlags.ResidentData;
+            if (wof && e.WofResident && data == 0) node.Flags |= NodeFlags.ResidentCompressedData;
             // Resident streams occupy the MFT record and require no separate clusters;
             // $MFT itself is represented in the tree and accounts for that storage.
             // System files like $Secure/$ObjId carry directory-index allocation

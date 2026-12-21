@@ -92,7 +92,7 @@ public static class TreeSerializer
             // u16 flags, u16 reserved, i64 key, u64x4 sizes, u32 childCount. The transient
             // ChildrenSorted bit is masked out; v3 extends the v2 header with accounting/identity.
             // The live comparison does not need to change the v3 snapshot format.
-            BinaryPrimitives.WriteUInt16LittleEndian(header[..2], (ushort)(n.Flags & ~(NodeFlags.ChildrenSorted | NodeFlags.ResidentData)));
+            BinaryPrimitives.WriteUInt16LittleEndian(header[..2], (ushort)(n.Flags & ~(NodeFlags.ChildrenSorted | NodeFlags.ResidentData | NodeFlags.ResidentCompressedData)));
             ushort components = (ushort)((n.FileKeyHigh != 0 ? 1 : 0) | (n.VolumeKey != v.VolumeSerialNumber ? 2 : 0)
                 | (n.StreamAllocatedSize != 0 ? 4 : 0) | (n.MetadataAllocatedSize != 0 ? 8 : 0)
                 | (n.TotalStreamAllocated != 0 ? 16 : 0) | (n.TotalMetadataAllocated != 0 ? 32 : 0));
@@ -327,7 +327,7 @@ public static class TreeSerializer
             {
                 Name = name,
                 // The ChildrenSorted bit is a transient in-memory hint and is never trusted from disk.
-                Flags = (NodeFlags)flagsRaw & ~(NodeFlags.ChildrenSorted | NodeFlags.ResidentData),
+                Flags = (NodeFlags)flagsRaw & ~(NodeFlags.ChildrenSorted | NodeFlags.ResidentData | NodeFlags.ResidentCompressedData),
                 FileKey = key,
                 FileKeyHigh = keyHigh,
                 VolumeKey = volumeKey,

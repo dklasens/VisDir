@@ -20,4 +20,6 @@ public enum NodeFlags : ushort
     ChildrenSorted = 1 << 12,
     /// <summary>Live MFT evidence for --diff. The unnamed stream occupies its file record.</summary>
     ResidentData = 1 << 13,
+    /// <summary>Live MFT evidence for --diff. A Windows-compressed file's data fits in its file record.</summary>
+    ResidentCompressedData = 1 << 14,
 }

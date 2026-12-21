@@ -3,6 +3,14 @@
 All notable changes to VisDir are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.2] - 2026-12-22
+
+- Compatible reports the disk usage of files that Windows compresses with Compact OS or `compact /exe`. These files previously appeared as 0 bytes.
+- Compatible measures a hardlinked file again when its names report different sizes, because Windows can leave an old size on the names a file was not written through. A scan that contains only the outdated name still shows the size Windows lists for it.
+- Fast NTFS counts Windows-compressed contents as file data instead of an alternate stream. Totals are unchanged, and `--diff` now compares these files between engines.
+- Fast NTFS reads an unreadable file record again before falling back to Compatible for the whole drive. A record that stays unreadable still triggers the fallback.
+- The local debug log records the engine, any fallback reason and the time spent in each scan phase. Scanned paths are not included.
+
 ## [1.3.1] - 2026-12-02
 
 - Browsing and ordinary folder scans run with the launching user's permissions. Windows requests administrator approval for the Fast NTFS worker on a local NTFS drive. Cancelling the prompt leaves VisDir open.

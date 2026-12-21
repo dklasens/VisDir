@@ -28,6 +28,7 @@ public sealed class ScanService : IDisposable
         public CancellationTokenSource Cancellation { get; } = new();
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
         public double LoadCompleteMs;
+        public string Summary = "";
         public long LastProgressMs;
         public string LastProgressPhase = "";
         public bool LastProgressWasDeterminate;
@@ -100,6 +101,7 @@ public sealed class ScanService : IDisposable
             {
                 if (_disposed || _generation != session.Id || session.Cancellation.IsCancellationRequested) return;
                 session.LoadCompleteMs = session.Clock.Elapsed.TotalMilliseconds;
+                session.Summary = DescribeForLog(result);
                 session.ResultReady = true;
                 awaitingPublication = true;
                 StatusChanged?.Invoke("Building visualization…");
@@ -147,9 +149,22 @@ public sealed class ScanService : IDisposable
             var metrics = new ScanDisplayMetrics(session.LoadCompleteMs,
                 Math.Max(0, session.Clock.Elapsed.TotalMilliseconds - session.LoadCompleteMs),
                 session.Clock.Elapsed.TotalMilliseconds, current.PeakWorkingSet64);
-            App.SafeLog($"[Scan] load={metrics.ScanAndLoadMs:F1}ms view={metrics.FirstViewMs:F1}ms usable={metrics.FirstUsableMs:F1}ms processPeak={metrics.ProcessPeakWorkingSetBytes}");
+            App.SafeLog($"[Scan] load={metrics.ScanAndLoadMs:F1}ms view={metrics.FirstViewMs:F1}ms usable={metrics.FirstUsableMs:F1}ms processPeak={metrics.ProcessPeakWorkingSetBytes} {session.Summary}");
             DisplayMeasured?.Invoke(metrics);
         }
+    }
+
+    /// <summary>One line naming the engine, why it fell back, and where the time went. Scanned paths are left out.</summary>
+    internal static string DescribeForLog(ScanResult result)
+    {
+        string root = result.Volume.RootPath;
+        string fallback = result.FallbackReason is { } reason
+            ? (root.Length > 0 ? reason.Replace(root, "<path>", StringComparison.OrdinalIgnoreCase) : reason).ReplaceLineEndings(" ")
+            : "none";
+        string phases = string.Join(',', result.Stats.PhaseMs.Select(phase =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{phase.Key}:{phase.Value:F0}")));
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"engine={result.EngineName} requested={result.RequestedEngine} completeness={result.Completeness} files={result.Stats.FileCount} dirs={result.Stats.DirectoryCount} errors={result.Stats.ErrorCount} fallback=\"{fallback}\" phasesMs={phases}");
     }
 
     public void Cancel()

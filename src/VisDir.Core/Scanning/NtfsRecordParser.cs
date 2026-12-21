@@ -21,6 +21,8 @@ public struct MftEntryInfo
     public ulong LogicalSize;              // from $DATA real/end-of-file
     public ulong DataAllocatedSize;        // from $DATA allocation (this record's instances)
     public ulong AdsAllocatedSize;         // named streams
+    public ulong WofAllocatedSize;         // WofCompressedData stream; file data only when ReparseTag is WOF
+    public bool WofResident;               // that stream occupies the MFT record
     public ulong IndexAllocationSize;      // $INDEX_ALLOCATION (directories)
     public int FileNameLinks;              // FILE_NAME attributes seen (hardlink count)
     public int NameRank;                   // winning $FILE_NAME namespace rank (4 WIN32 .. 1 DOS, 0 none)
@@ -308,6 +310,7 @@ public static unsafe class NtfsRecordParser
             {
                 // Resident streams live inside the MFT record. The $MFT allocation is
                 // counted separately, so attributing bytes here would double-count them.
+                if (IsWofStream(rec, off, attrLen)) info.WofResident = true;
                 return;
             }
             info.HasPrimaryData = true;
@@ -338,7 +341,8 @@ public static unsafe class NtfsRecordParser
 
         if (named)
         {
-            info.AdsAllocatedSize += alloc;
+            if (IsWofStream(rec, off, attrLen)) info.WofAllocatedSize += alloc;
+            else info.AdsAllocatedSize += alloc;
             return;
         }
 
@@ -348,6 +352,14 @@ public static unsafe class NtfsRecordParser
 
         if ((attrFlags & 0x0001) != 0) info.Compressed = true;
         if ((attrFlags & 0x8000) != 0) info.Sparse = true;
+    }
+
+    private static bool IsWofStream(byte* rec, uint off, uint attrLen)
+    {
+        const string wof = "WofCompressedData";
+        uint nameOffset = *(ushort*)(rec + off + 0x0A);
+        return rec[off + 9] == wof.Length && nameOffset + (uint)wof.Length * 2 <= attrLen &&
+            new ReadOnlySpan<char>(rec + off + nameOffset, wof.Length).SequenceEqual(wof);
     }
 
     private static void ParseReparsePoint(byte* rec, uint off, uint attrLen, ref MftEntryInfo info)

@@ -86,6 +86,15 @@ internal static class ScanComparison
                 residentReferenceBytes += peerBytes;
                 peerBytes = 0;
             }
+            // Windows rounds a compressed file held in its MFT record up to whole clusters.
+            else if ((node.Flags & NodeFlags.ResidentCompressedData) != 0 && HasIdentity(node) && !peer.IsDirectory && bytes == 0 &&
+                node.LogicalSize == peer.LogicalSize && peerBytes > 0 &&
+                peerBytes <= Math.Max(primary.Volume.BytesPerCluster, 4096) &&
+                (!HasIdentity(peer) || node.Identity == peer.Identity) && countedResident.Add(node.Identity))
+            {
+                residentReferenceBytes += peerBytes;
+                peerBytes = 0;
+            }
             referenceBytes += peerBytes;
             if (identities && HasIdentity(peer) && !peer.IsDirectory) Add(rightGroups, peer.Identity, peerBytes);
             if (identities && HasIdentity(node) && HasIdentity(peer) && !node.IsDirectory)

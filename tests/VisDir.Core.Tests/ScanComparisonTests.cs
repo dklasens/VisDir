@@ -21,6 +21,21 @@ public sealed class ScanComparisonTests
         Assert.Equal(passes ? allocated : 0, result.ResidentReferenceBytes);
     }
 
+    [Theory]
+    [InlineData(4096, true, true)]
+    [InlineData(8192, true, false)]
+    [InlineData(4096, false, false)]
+    public void OnlyConfirmedResidentCompressedDataMayExplainOneCluster(int allocated, bool resident, bool passes)
+    {
+        var mft = File("packed", 0);
+        var generic = File("packed", (ulong)allocated);
+        mft.LogicalSize = generic.LogicalSize = 9000;
+        mft.FileKey = generic.FileKey = 42;
+        if (resident) mft.Flags |= NodeFlags.ResidentCompressedData;
+        Assert.Equal(passes ? ComparisonStatus.Passed : ComparisonStatus.Failed,
+            ScanComparison.Compare(Result("mft", mft), Result("generic", generic)).Status);
+    }
+
     [Fact]
     public void ResidentHardlinksMayOnlyBeAdjustedOncePerIdentity()
     {

@@ -106,6 +106,67 @@ public sealed class GenericAccuracyTests
     }
 
     [Fact]
+    public void HardlinkWithStaleDirectoryEntryUsesTheCurrentFileSize()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "visdir-stale-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(directory, "a"));
+        Directory.CreateDirectory(Path.Combine(directory, "z"));
+        string source = Path.Combine(directory, "z", "data.bin"), alias = Path.Combine(directory, "a", "data.bin");
+        try
+        {
+            File.WriteAllBytes(source, new byte[4096]);
+            Assert.True(CreateHardLinkW(alias, source, IntPtr.Zero), $"CreateHardLink failed: {Marshal.GetLastWin32Error()}");
+            using (var file = new FileStream(source, FileMode.Append)) file.Write(new byte[1 << 20]);
+            const ulong length = (1 << 20) + 4096;
+            using var scanner = new GenericScanner();
+            ScanResult result = scanner.Scan(new ScanOptions { Path = directory }, default, null);
+            FsNode owner = result.Root.Children!.Single(n => n.Name == "a").Children!.Single();
+            FsNode other = result.Root.Children!.Single(n => n.Name == "z").Children!.Single();
+            Assert.Equal(length, owner.LogicalSize);
+            Assert.Equal(length, other.LogicalSize);
+            Assert.Equal(0UL, other.AllocatedSize);
+            Assert.InRange(owner.AllocatedSize, length, length + (1 << 20));
+            Assert.Equal(owner.AllocatedSize, result.Root.TotalAllocated);
+            Assert.Empty(result.Issues);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public void WindowsCompressedFileReportsItsDiskUsage()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "visdir-wof-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Path.Combine(directory, "packed.bin");
+            var content = new byte[4 << 20];
+            for (int i = 0; i < content.Length; i++) content[i] = (byte)(i / 97 % 251);
+            File.WriteAllBytes(path, content);
+            // compact.exe reports success even where the filesystem lacks WOF support, so check the result.
+            using (var compact = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("compact.exe", $"/c /exe:xpress4k \"{path}\"")
+                { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!)
+            {
+                compact.StandardOutput.ReadToEnd();
+                compact.WaitForExit();
+            }
+            uint low = GetCompressedFileSizeW(path, out uint high);
+            Assert.True(high == 0 && low < content.Length, "This test needs a temporary folder on an NTFS volume.");
+            using var scanner = new GenericScanner();
+            ScanResult result = scanner.Scan(new ScanOptions { Path = directory }, default, null);
+            FsNode file = Assert.Single(result.Root.Children!);
+            Assert.Equal((ulong)content.Length, file.LogicalSize);
+            Assert.Equal(low, file.AllocatedSize);
+            Assert.Equal(low, result.Root.TotalAllocated);
+            Assert.Empty(result.Issues);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetCompressedFileSizeW(string path, out uint high);
+
+    [Fact]
     public void CancelledScanDoesNotPublishAPartialSuccess()
     {
         using var scanner = new GenericScanner();

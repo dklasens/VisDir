@@ -11,6 +11,22 @@ namespace VisDir.Core.Tests;
 public sealed class ScanServiceTests
 {
     [Fact]
+    public void ScanLogNamesEngineFallbackAndPhasesWithoutThePath()
+    {
+        string line = ScanService.DescribeForLog(new ScanResult
+        {
+            Root = new FsNode { Name = @"C:\Private", Flags = NodeFlags.Directory },
+            Volume = new VolumeInfo { RootPath = @"C:\Private", DisplayName = "Test" },
+            EngineName = "generic", RequestedEngine = "mft", FallbackReason = "'C:\\private' was\r\nnot found",
+            Stats = new ScanStats { FileCount = 3, PhaseMs = new Dictionary<string, double> { ["walk"] = 12.4 } },
+        });
+        Assert.Contains("engine=generic requested=mft", line);
+        Assert.Contains("fallback=\"'<path>' was not found\"", line);
+        Assert.Contains("phasesMs=walk:12", line);
+        Assert.DoesNotContain("private", line, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task BusyIncludesLoadingAndFirstLayout_UntilMatchingResultIsAccepted()
     {
         var finish = Signal<ScanResult>();

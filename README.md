@@ -36,7 +36,7 @@ Download standalone self-contained packages from the [Releases](https://github.c
 
 Open VisDir, choose a disk and click **Scan**, or choose a folder. In Automatic mode, a whole local NTFS drive uses Fast NTFS. Windows may request administrator approval for that scan worker. Cancelling the prompt leaves the drive picker open. Folder scans, network shares and other filesystems use Compatible without an administrator prompt. Unsupported or incomplete MFT reads fall back to Compatible and report the reason.
 
-Compatible measures default file data reported by Windows. Fast NTFS can also attribute alternate data streams and directory indexes. Small files stored inside the MFT need no separate clusters. The `--diff` report identifies their contribution when comparing the two engines.
+Compatible measures default file data reported by Windows, including the compressed size of files stored with Compact OS or `compact /exe`. Fast NTFS can also attribute alternate data streams and directory indexes. Small files stored inside the MFT need no separate clusters. The `--diff` report identifies their contribution when comparing the two engines.
 
 ## Measuring scanner performance
 

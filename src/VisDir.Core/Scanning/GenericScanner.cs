@@ -52,6 +52,7 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
     private long _bytesSeen;
     private volatile bool _braked;
     private long _snapshotTaken;
+    private bool _checkZeroAllocation;
     private readonly System.Collections.Concurrent.ConcurrentQueue<ScanIssue> _issues = new();
 
     private int _active;                 // outstanding directories (seeded with 1)
@@ -92,6 +93,9 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
         TokenPrivilegeManager.TryEnableBackupPrivileges();
         ResetState();
         VolumeInfo volume = VolumeQuery.Query(options.Path);
+        // Windows Overlay Filter compression exists only on local NTFS volumes. Servers that
+        // omit allocation from listings must not cost one extra round trip per file.
+        _checkZeroAllocation = ScanCoordinator.SupportsFastScan(volume);
 
         var root = new FsNode
         {
@@ -163,7 +167,9 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
         _dirsSeen = dirs;
         _bytesSeen = bytes;
         double walkMs = sw.Elapsed.TotalMilliseconds;
-        HardlinkAccounting.Apply(root, cancellationToken);
+        var conflicts = new HashSet<FileIdentity>();
+        HardlinkAccounting.Apply(root, cancellationToken, conflicts: conflicts);
+        if (conflicts.Count > 0) RefreshConflictingHardlinks(root, conflicts, cancellationToken);
         double accountingMs = sw.Elapsed.TotalMilliseconds - walkMs;
         if (_braked)
             throw new SafetyLimitException(
@@ -350,6 +356,19 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
                             AddIssue(path, issue);
                         }
                     }
+                    // Files compressed by Windows (Compact OS, compact /exe) are listed with their full
+                    // length and no allocation or marker. Only a handle query reports their disk usage.
+                    else if (_checkZeroAllocation && child.AllocatedSize == 0 && child.LogicalSize > 0 &&
+                        (child.Flags & (NodeFlags.SparseFile | NodeFlags.ReparsePoint | NodeFlags.CloudPlaceholder)) == 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string path = JoinDirFast(dirPath, child.Name);
+                        if (RefreshSize(path, child) == SizeRefresh.Unverified)
+                        {
+                            Interlocked.Increment(ref _errors);
+                            AddIssue(path, "Windows listed no disk allocation and the file could not be checked");
+                        }
+                    }
                     continue;
                 }
                 // Only name-surrogate links (symlink/junction/mount-point, tag family 0xA0)
@@ -411,6 +430,80 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
         }
     }
 
+    private enum SizeRefresh { Updated, Gone, Unverified }
+
+    /// <summary>Reads current sizes through an attributes-only handle, without opening file data.</summary>
+    private static unsafe SizeRefresh RefreshSize(string path, FsNode node)
+    {
+        IntPtr file = NativeMethods.CreateFileW(PathUtils.Extend(path), NativeMethods.FILE_READ_ATTRIBUTES,
+            NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE | NativeMethods.FILE_SHARE_DELETE,
+            IntPtr.Zero, NativeMethods.OPEN_EXISTING, NativeMethods.FILE_FLAG_BACKUP_SEMANTICS |
+            NativeMethods.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FILE_FLAG_OPEN_NO_RECALL, IntPtr.Zero);
+        if (file == (IntPtr)(-1))
+            return Marshal.GetLastWin32Error() is NativeMethods.ERROR_FILE_NOT_FOUND or NativeMethods.ERROR_PATH_NOT_FOUND
+                ? SizeRefresh.Gone : SizeRefresh.Unverified;
+        try
+        {
+            long* info = stackalloc long[3]; // FILE_STANDARD_INFO starts with AllocationSize and EndOfFile.
+            if (!MatchesIdentity(file, node) ||
+                !NativeMethods.GetFileInformationByHandleEx(file, 1 /* FileStandardInfo */, (IntPtr)info, 24) ||
+                info[0] < 0 || info[1] < 0) return SizeRefresh.Unverified;
+            node.AllocatedSize = (ulong)info[0];
+            node.LogicalSize = (ulong)info[1];
+            return SizeRefresh.Updated;
+        }
+        finally { NativeMethods.CloseHandle(file); }
+    }
+
+    /// <summary>A replacement between enumeration and open must not contribute bytes to the old file ID.</summary>
+    private static unsafe bool MatchesIdentity(IntPtr file, FsNode node)
+    {
+        if (!node.Identity.IsKnown) return true;
+        ulong* id = stackalloc ulong[3]; // FILE_ID_INFO: serial followed by the 128-bit ID.
+        return NativeMethods.GetFileInformationByHandleEx(file, 18 /* FileIdInfo */, (IntPtr)id, 24) &&
+            (node.VolumeKey == 0 || id[0] == node.VolumeKey) && id[1] == (ulong)node.FileKey && id[2] == node.FileKeyHigh;
+    }
+
+    /// <summary>Replaces disagreeing directory-entry sizes with one current measurement per file.</summary>
+    private void RefreshConflictingHardlinks(FsNode root, HashSet<FileIdentity> conflicts, CancellationToken ct)
+    {
+        var names = new Dictionary<FileIdentity, List<FsNode>>();
+        var pending = new Stack<FsNode>();
+        pending.Push(root);
+        while (pending.TryPop(out FsNode? node))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (node.Children is { } children)
+                foreach (FsNode child in children) pending.Push(child);
+            if (node.IsDirectory || !conflicts.Contains(node.Identity)) continue;
+            if (!names.TryGetValue(node.Identity, out List<FsNode>? group)) names[node.Identity] = group = new List<FsNode>(2);
+            group.Add(node);
+        }
+        foreach (List<FsNode> group in names.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+            FsNode owner = group.Find(n => (n.Flags & NodeFlags.Hardlinked) == 0) ?? group[0];
+            var measured = new FsNode { FileKey = owner.FileKey, FileKeyHigh = owner.FileKeyHigh, VolumeKey = owner.VolumeKey };
+            SizeRefresh outcome = SizeRefresh.Gone;
+            foreach (FsNode name in group)
+            {
+                SizeRefresh attempt = RefreshSize(name.GetPath(), measured);
+                if (attempt != SizeRefresh.Gone) outcome = attempt;
+                if (attempt == SizeRefresh.Updated) break;
+            }
+            if (outcome == SizeRefresh.Updated)
+            {
+                owner.AllocatedSize = measured.AllocatedSize;
+                foreach (FsNode name in group) name.LogicalSize = measured.LogicalSize;
+            }
+            else if (outcome == SizeRefresh.Unverified)
+            {
+                Interlocked.Increment(ref _errors);
+                AddIssue(owner.GetPath(), "Hardlinked names report different sizes; using the largest disk allocation");
+            }
+        }
+    }
+
     private static unsafe string? RefreshSparseAllocation(string path, FsNode node)
     {
         const string unverified = "Could not verify sparse allocation; using the directory estimate";
@@ -420,14 +513,7 @@ public sealed class GenericScanner : IDiskScanner, IDisposable
         if (file == (IntPtr)(-1)) return unverified;
         try
         {
-            // A replacement between enumeration and open must not contribute bytes to the old file ID.
-            if (node.Identity.IsKnown)
-            {
-                ulong* id = stackalloc ulong[3]; // FILE_ID_INFO: serial followed by the 128-bit ID.
-                if (!NativeMethods.GetFileInformationByHandleEx(file, 18 /* FileIdInfo */, (IntPtr)id, 24) ||
-                    (node.VolumeKey != 0 && id[0] != node.VolumeKey) || id[1] != (ulong)node.FileKey || id[2] != node.FileKeyHigh)
-                    return unverified;
-            }
+            if (!MatchesIdentity(file, node)) return unverified;
             long* info = stackalloc long[3]; // FILE_STANDARD_INFO starts with AllocationSize and EndOfFile.
             if (!NativeMethods.GetFileInformationByHandleEx(file, 1 /* FileStandardInfo */, (IntPtr)info, 24) ||
                 info[0] < 0 || info[1] < 0) return unverified;

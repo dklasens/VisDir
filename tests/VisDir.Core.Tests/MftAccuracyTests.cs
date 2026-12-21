@@ -220,6 +220,78 @@ public class MftAccuracyTests
         });
     }
 
+    [Theory]
+    [InlineData(0x80000017u, true)]
+    [InlineData(0u, false)]
+    public unsafe void WofStreamIsFileDataOnlyOnWindowsCompressedFiles(uint tag, bool isFileData)
+    {
+        var attributes = new List<byte[]> { FileName(5, "packed.exe", 1), NamedStream("WofCompressedData", 8192), NamedStream("other", 4096) };
+        if (tag != 0) attributes.Add(Resident(0xC0, BitConverter.GetBytes(tag).Concat(new byte[4]).ToArray()));
+        byte[] record = Record(30, false, attributes.ToArray());
+        MftEntryInfo info;
+        fixed (byte* pointer = record) Assert.True(NtfsRecordParser.TryParseRecord(pointer, record.Length, out info));
+        var node = new FsNode();
+        NtfsMftScanner.ApplyInfo(node, info, 4096);
+        Assert.Equal(12288UL, node.AllocatedSize);
+        Assert.Equal(isFileData ? 4096UL : 12288UL, node.StreamAllocatedSize);
+    }
+
+    [Fact]
+    public void WofStreamInAnExtensionRecordFoldsIntoItsFile()
+    {
+        var entries = new Dictionary<long, MftEntryInfo>
+        {
+            [42] = new() { RecordNumber = 42, HasFileName = true, Name = "packed", ReparseTag = 0x80000017 },
+            [43] = new() { RecordNumber = 43, BaseRecordNumber = 42, WofAllocatedSize = 8192 },
+        };
+        NtfsMftScanner.MergeExtensionRecords(entries, new() { 43 });
+        var node = new FsNode();
+        NtfsMftScanner.ApplyInfo(node, entries[42], 4096);
+        Assert.Equal(8192UL, node.AllocatedSize);
+        Assert.Equal(0UL, node.StreamAllocatedSize);
+    }
+
+    [Fact]
+    public void RecordCaughtMidWriteIsReadAgain()
+    {
+        byte[] torn = Record(7, false, FileName(5, "file", 1));
+        torn[510] ^= 0xff;
+        int reads = 0;
+        byte[] Read() => ++reads == 1 ? torn : Record(7, false, FileName(5, "file", 1));
+        Assert.True(NtfsMftScanner.RereadRecord(Read, 1024, 7, "torn", default, out MftEntryInfo info));
+        Assert.Equal("file", info.Name);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public void RereadAcceptsAReleasedSlotAndHonoursCancellation()
+    {
+        byte[] released = Record(7, false);
+        Put(released, 0x16, (ushort)0);
+        Assert.False(NtfsMftScanner.RereadRecord(() => released, 1024, 7, "torn", default, out _));
+        Assert.Throws<OperationCanceledException>(() => NtfsMftScanner.RereadRecord(
+            () => released, 1024, 7, "torn", new CancellationToken(true), out _));
+    }
+
+    [Fact]
+    public void RecordThatStaysUnreadableFailsTheScan()
+    {
+        byte[] Torn() { byte[] record = Record(7, false); record[510] ^= 0xff; return record; }
+        var error = Assert.Throws<IOException>(() => NtfsMftScanner.RereadRecord(Torn, 1024, 7, "torn", default, out _));
+        Assert.Contains("record 7", error.Message);
+    }
+
+    private static byte[] NamedStream(string name, ulong allocated)
+    {
+        int runs = 0x40 + ((name.Length * 2 + 7) & ~7);
+        var attribute = new byte[runs + 8];
+        Put(attribute, 0, 0x80u); Put(attribute, 4, (uint)attribute.Length);
+        attribute[8] = 1; attribute[9] = (byte)name.Length; Put(attribute, 0x0a, (ushort)0x40);
+        Put(attribute, 0x20, (ushort)runs); Put(attribute, 0x28, allocated); Put(attribute, 0x30, allocated);
+        System.Text.Encoding.Unicode.GetBytes(name).CopyTo(attribute, 0x40);
+        return attribute;
+    }
+
     [Fact]
     public void AsyncMftReadRejectsIncompleteInUseRecord()
     {
